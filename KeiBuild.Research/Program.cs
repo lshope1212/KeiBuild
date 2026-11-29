@@ -17,6 +17,17 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 
 Console.OutputEncoding = new UTF8Encoding(false);
+if (Environment.GetEnvironmentVariable("KEIBUILD_RESEARCH_LOG_STAMP") is { } stamp &&
+    System.Text.RegularExpressions.Regex.IsMatch(stamp, @"\A[0-9]{8}-[0-9]{6}-[0-9]{3}\z"))
+{
+    var directory = Path.Combine(".local", "research", "launcher");
+    Directory.CreateDirectory(directory);
+    StreamWriter Log(string suffix) => new(new FileStream(Path.Combine(directory, stamp + suffix),
+        FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
+    Console.SetError(Log(".progress.log"));
+    Console.SetOut(Log(".status.json"));
+    Environment.SetEnvironmentVariable("KEIBUILD_RESEARCH_LOG_STAMP", null);
+}
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 if (args.Length == 0 || args is ["--help"] or ["-h"])
 {
@@ -89,7 +100,14 @@ static async Task ExecuteAsync(IServiceProvider services, CommandLine command, C
     var report = services.GetRequiredService<CampaignReport>();
     if (command.Command is "migrate" or "demo")
     {
-        await db.Database.MigrateAsync(ct);
+        if ((await db.Database.GetPendingMigrationsAsync(ct)).Any())
+        {
+            // EF coordinates migrations. Also exclude a live research writer on an existing database.
+            var creator = Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<
+                Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>(db);
+            await using var migrationLease = await creator.ExistsAsync(ct) ? await store.LockAsync(ct) : null;
+            await db.Database.MigrateAsync(ct);
+        }
         if (command.Command == "migrate")
         {
             Console.WriteLine("Research database migrations applied.");

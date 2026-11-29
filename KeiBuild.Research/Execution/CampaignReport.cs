@@ -89,9 +89,9 @@ public sealed class CampaignReport(ResearchDb db)
             .Skip(offset).Take(100).ToListAsync(ct);
     }
 
-    public async Task<object> CoverageAsync(Guid campaign, CancellationToken ct)
+    public async Task<CoverageReport> CoverageAsync(Guid campaign, CancellationToken ct)
     {
-        var claims = db.Claims.Where(c => c.CampaignId == campaign && c.State != Decision.Rejected);
+        var claims = db.Claims.Where(c => c.CampaignId == campaign && c.State != Decision.Rejected && db.Evidence.Any(e => e.ClaimId == c.Id));
         var counts = await claims.GroupBy(c => c.Kind).Select(g => new { Kind = g.Key, Count = g.Count() }).ToListAsync(ct);
         var topics = await db.Topics.Where(t => t.CampaignId == campaign).OrderBy(t => t.Key).Select(t => new
         {
@@ -103,22 +103,26 @@ public sealed class CampaignReport(ResearchDb db)
         var gaps = await (from q in db.Queries join c in claims on q.OriginClaimId equals c.Id
                           where q.CampaignId == campaign
                           orderby q.Priority, q.Text
-                          select new { q.Id, q.Text, q.OriginClaimId, q.GapReason, SearchState = q.State,
-                              Resolved = q.GapPartNumber != null ? claims.Any(id => id.PartNumber == q.GapPartNumber &&
+                          select new EvidenceGap(q.Id, q.Text, q.OriginClaimId, q.GapReason, q.State, q.GapPartNumber != null ? claims.Any(id => id.PartNumber == q.GapPartNumber &&
                                   (id.Kind == FactKind.PartIdentity || id.Kind == FactKind.OemPartNumber)) :
                                   q.GapReason == GapDiscovery.ConflictReason ? !claims.Any(other => other.GroupKey == c.GroupKey && other.State == Decision.Pending) :
                                   db.Evidence.Where(e => e.ClaimId == c.Id).Select(e => e.Version.ContentId).Distinct().Count() >= 2
-                          }).ToListAsync(ct);
+                          )).ToListAsync(ct);
         var systems = VehicleSystem.All.ToDictionary(s => s.Key, _ => 0);
-        await foreach (var fact in claims.Where(c => db.Evidence.Any(e => e.ClaimId == c.Id))
+        await foreach (var fact in claims
             .Select(c => new { c.Subject, c.Attribute }).AsAsyncEnumerable().WithCancellation(ct))
             foreach (var system in VehicleSystem.All.Where(s => s.Covers(fact.Subject, fact.Attribute)))
                 systems[system.Key]++;
-        return new { Topics = topics.Select(t => new { t.Key, t.Title, t.SearchesCompleted,
-            CandidateOrApprovedClaims = t.Key == "japanese" ? japaneseClaims : systems.TryGetValue(t.Key, out var count) ? count : counts.Where(c => GapDiscovery.Topic(c.Kind) == t.Key).Sum(c => c.Count) }),
-            PlannedFollowups = await db.Queries.Where(q => q.CampaignId == campaign && q.DiscoveryProvider == "codex" && q.GapReason != null)
-                .OrderBy(q => q.Priority).ThenBy(q => q.Text).Select(q => new { q.Text, q.Language, q.GapReason, q.State }).ToListAsync(ct),
-            UnresolvedGaps = gaps.Where(g => !g.Resolved), ResolvedGaps = gaps.Count(g => g.Resolved) };
+        var sourceCounts = await (from r in db.Resources join q in db.Queries on r.SearchQueryId equals q.Id into queries
+            from q in queries.DefaultIfEmpty() join t in db.Topics on q.TopicId equals t.Id into topicsForQuery
+            from t in topicsForQuery.DefaultIfEmpty() where r.CampaignId == campaign && r.Relevance > 0
+            group r by r.DiscoveryCategory ?? t.Key ?? "" into g select new { Key = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Key, g => g.Count, ct);
+        return new(topics.Select(t => new TopicCoverage(t.Key, t.Title, t.SearchesCompleted,
+             t.Key == "japanese" ? japaneseClaims : systems.TryGetValue(t.Key, out var count) ? count : counts.Where(c => GapDiscovery.Topic(c.Kind) == t.Key).Sum(c => c.Count), sourceCounts.GetValueOrDefault(t.Key))),
+            await db.Queries.Where(q => q.CampaignId == campaign && q.DiscoveryProvider == "codex" && q.GapReason != null)
+                .OrderBy(q => q.Priority).ThenBy(q => q.Text).Select(q => new Followup(q.Text, q.Language, q.GapReason, q.State)).ToListAsync(ct),
+            gaps.Where(g => !g.Resolved), gaps.Count(g => g.Resolved));
     }
 
     public async Task<object> SourcesAsync(Guid campaign, int offset, CancellationToken ct, bool reviewOnly = false)

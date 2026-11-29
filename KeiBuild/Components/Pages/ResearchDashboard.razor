@@ -1,0 +1,138 @@
+@page "/research"
+@using KeiBuild.Research.Data
+@using KeiBuild.Research.Execution
+@using KeiBuild.ResearchAdmin
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "ResearchOperator")]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+
+<PageTitle>Research dashboard · KeiBuild</PageTitle>
+<div class="research">
+<header class="research-mast">
+    <div><div class="research-kicker">@Target.Model · @Target.Chassis · @Target.Engine</div>
+        <h1>Research dashboard</h1><div class="session-line"><span class="state-chip">@StateLabel</span><code>@campaign</code></div>
+    </div>
+</header>
+
+<section class="research-panel controls" aria-label="Research controls">
+    <label>Campaign<select aria-label="Campaign" @bind="campaign" @bind:after="ChangeCampaign" disabled="@busy">@foreach (var c in choices) { <option @key="c.Name" value="@c.Name" selected="@(c.Name == campaign)">@c.Model · @c.Chassis · @c.Name</option> }</select></label>
+    <div class="control-actions">
+        <button class="button primary" disabled="@(!CanStart)" @onclick="() => Control(WorkerAction.Start)">Start Research</button>
+        <button class="button secondary" disabled="@(!CanStop)" @onclick="() => Control(WorkerAction.Stop)">Pause / Stop</button>
+        <button class="button secondary" disabled="@(!CanStart || snapshot == null)" @onclick="() => Control(WorkerAction.Resume)">Resume Research</button>
+    </div>
+    <details class="session-settings"><summary>Session settings <small>@minutes min · @searches searches · @pages pages · @extractions extractions</small></summary>
+        <div class="settings-grid">
+            <label>Maximum minutes<input type="number" min="1" max="10080" @bind="minutes" /></label>
+            <label>Discovery searches<input type="number" min="0" max="10000" @bind="searches" /></label>
+            <label>Page attempts<input type="number" min="0" max="10000" @bind="pages" /></label>
+            <label>Extractions<input type="number" min="0" max="10000" @bind="extractions" /></label>
+            <label>Discovery provider<select @bind="discovery"><option value="codex">Codex</option><option value="brave">Brave</option><option value="crossref">Crossref</option></select></label>
+            <label>Extraction provider<select @bind="extractor"><option value="codex">Codex</option><option value="openai">OpenAI API</option></select></label>
+        </div>
+    </details>
+</section>
+@if (Manager.Status.Error != null || error != null || databaseError != null)
+{
+    <div class="notice" role="alert"><strong>Operator attention</strong> @(error ?? Manager.Status.Error ?? databaseError)
+    <button class="button secondary" disabled="@Manager.Status.Busy" @onclick="() => Control(WorkerAction.Prepare)">Retry setup</button></div>
+}
+@if ((snapshot?.Session == null ? snapshot?.LastStopReason : snapshot.Session.Detail) is string pause) { <div class="notice" role="status">@pause</div> }
+@if (snapshot == null)
+{
+    <section class="research-panel"><h2>@(Manager.Status.Busy ? Manager.Status.Stage : Manager.Ready && databaseError == null && error == null ? "Ready for a first session" : "Database setup")</h2>
+    <p>@(Manager.Ready && databaseError == null && !Manager.Status.Busy && error == null ? "Start Research to create this campaign. Its first discoveries will appear here." : "Campaign totals appear after the local database is ready.")</p></section>
+}
+else
+{
+    <div class="metrics">
+        @foreach (var metric in new[] { ("Sources discovered", snapshot.Totals.Sources), ("Documents processed", snapshot.Totals.Documents),
+            ("Evidence-backed claims", snapshot.Totals.Claims), ("Conflicts to review", snapshot.Totals.Conflicts) })
+        { <article><span>@metric.Item1</span><strong>@metric.Item2.ToString("N0")</strong></article> }
+    </div>
+    <nav class="research-tabs" aria-label="Research views">@foreach (var t in Tabs)
+        { <button aria-current="@(tab == t ? "page" : null)" class="@(tab == t ? "selected" : "")" @onclick="() => Switch(t)">@t</button> }</nav>
+    @if (tab == "Overview")
+    {
+        <div class="report-grid"><section class="research-panel">
+            <h2>Session &amp; usage</h2><dl class="facts-list">
+            <dt>Discovery / extraction</dt><dd>@(snapshot.Session?.Discovery ?? snapshot.LastDiscovery ?? "—") / @(snapshot.Session?.Extraction ?? snapshot.LastExtraction ?? "—")</dd>
+            <dt>Session started</dt><dd>@When(snapshot.Session?.StartedAt)</dd>
+            <dt>Elapsed</dt><dd>@Elapsed</dd>
+            @if (snapshot.Session is {} session) { <dt>Session limits</dt><dd>@session.Minutes min · @session.Searches searches · @session.Pages pages · @session.Extractions extractions</dd> }
+            <dt>Last successful activity</dt><dd>@When(snapshot.LastSuccess)</dd>
+            <dt>Campaign requests</dt><dd>@snapshot.Usage.Searches searches · @snapshot.Usage.Extractions extractions</dd>
+            <dt>Discovery tokens, in / out</dt><dd>@snapshot.Usage.DiscoveryInput.ToString("N0") / @snapshot.Usage.DiscoveryOutput.ToString("N0")</dd>
+            <dt>Extraction tokens, in / out</dt><dd>@snapshot.Usage.ExtractionInput.ToString("N0") / @snapshot.Usage.ExtractionOutput.ToString("N0")</dd>
+            </dl><h3>Work queue</h3><div class="queue-grid">@foreach (var (state, label) in QueueLabels)
+                { <span><strong>@(snapshot.Queue.FirstOrDefault(x => x.State == state)?.Count ?? 0)</strong>@label</span> }</div>
+        </section><section class="research-panel"><h2>Recent activity</h2><div class="activity-list">
+            @if (!snapshot.Activity.Any()) { <p>No operations have been recorded.</p> }
+            @foreach (var a in snapshot.Activity.Take(12)) { <article><small>@When(a.At) · @a.Stage</small><div>@a.Item</div>@if (a.Error != null) { <p class="error-text">@a.Error</p> }</article> }
+        </div></section></div>
+        @if (snapshot.RecentSessions.Count > 0)
+        {
+            <details class="research-panel"><summary>Recent sessions</summary>
+            @foreach (var s in snapshot.RecentSessions)
+            { <p>@When(s.StartedAt) · @ResearchManager.State(s, s.Id == snapshot.Session?.Id && snapshot.StopRequested, s.EndedAt == null && ResearchManager.Alive(s)) · @s.Minutes min · @s.Discovery / @s.Extraction</p> }
+            </details>
+        }
+        @if (snapshot.Activity.Any(a => a.Error != null)) { <details class="research-panel"><summary>Recent errors and warnings</summary>@foreach(var a in snapshot.Activity.Where(a => a.Error != null)) { <p>@When(a.At) · @a.Error</p> }</details> }
+    }
+    else if (tab == "Coverage" && coverage != null)
+    {
+        <section class="research-panel"><h2>System coverage</h2><div class="coverage-grid">@foreach (var t in coverage.Topics)
+        { <article class="@(t.CandidateOrApprovedClaims > 0 ? "grounded" : "")"><strong>@t.Title</strong><small>@t.CandidateOrApprovedClaims facts · @t.RelevantSources relevant sources · @t.SearchesCompleted searches</small></article> }</div></section>
+        <section class="research-panel"><h2>Open research questions</h2>
+        @foreach(var gap in coverage.UnresolvedGaps) { <p><b>@gap.Text</b><br />@gap.GapReason · @gap.SearchState</p> }
+        @if (!coverage.UnresolvedGaps.Any()) { <p>No outstanding evidence gaps have been recorded.</p> }
+        <h3>Generated follow-ups</h3>@foreach(var q in coverage.PlannedFollowups) { <p><b>@q.Text</b><br />@q.GapReason · @q.State</p> }
+        @if (coverage.PlannedFollowups.Count == 0) { <p>No generated searches yet.</p> }</section>
+    }
+    else if (tab is "Sources" or "Source review" or "Knowledge")
+    {
+        <section class="research-panel library"><div class="library-head"><h2>@tab</h2>
+        <form @onsubmit="Filter" @onsubmit:preventDefault><input type="search" aria-label="Search library" maxlength="120" placeholder="Search this view" @bind="filter" />
+            @if (tab == "Knowledge") { <label class="check"><input type="checkbox" @bind="conflictsOnly" />Conflicts only</label> }
+            <button class="button secondary" type="submit">Filter</button></form></div>
+        @if (tab == "Source review") { <p>Inspect the publisher’s terms for automated retrieval, AI processing and evidence retention before granting access.</p> }
+        @if (tab == "Knowledge")
+        {
+            @foreach (var k in claims.Take(DashboardReport.PageSize))
+            { <article class="library-row"><div><small>@k.Kind · @k.State @(k.Conflict ? " · Conflict" : "")</small><h3>@k.Subject</h3><p>@k.Attribute · <b>@k.Value @k.Unit</b></p>
+                <small>@(k.Applicability ?? Target.Chassis) @k.Manufacturer @k.PartNumber</small></div>
+                <button class="button secondary" @onclick="() => InspectClaim(k.Id)">Inspect evidence</button></article> }
+        }
+        else
+        {
+            @foreach (var s in sources.Take(DashboardReport.PageSize))
+            { <article class="library-row"><div><small>@s.Publisher · @(s.Language ?? "Language unknown") · @(s.Category ?? "Uncategorized")</small>
+                <h3><a href="@s.Url" target="_blank" rel="noopener noreferrer">@(string.IsNullOrWhiteSpace(s.Title) ? s.Url : s.Title)</a></h3>
+                <small>@s.Url</small><p>@(s.Job?.ToString() ?? "Unqueued") · relevance @s.Relevance · @(s.Processed ? "Document processed" : "Unprocessed") · retrieved @When(s.Retrieved)</p>
+                <small>@s.Assessment</small></div>
+                @if (tab == "Source review") { <button class="button secondary" @onclick="() => InspectSource(s)">Review access</button> }</article> }
+        }
+        @if ((tab == "Knowledge" ? claims.Count : sources.Count) == 0) { <p>No matching records.</p> }
+        <div class="pagination"><button class="button secondary" disabled="@(page == 0)" @onclick="() => Page(-1)">Previous</button><span>Page @(page + 1)</span><button class="button secondary" disabled="@(!HasNext)" @onclick="() => Page(1)">Next</button></div>
+        </section>
+        @if (detail != null || selectedSource != null)
+        {
+            <section class="research-panel" aria-label="Review decision"><h2>@(selectedSource != null ? "Source access decision" : "Claim evidence")</h2>
+            @if (detail != null)
+            { <p><strong>@detail.Claim.Subject · @detail.Claim.Attribute · @detail.Claim.Value @detail.Claim.Unit</strong></p>
+                @foreach(var e in detail.Evidence) { <blockquote>@e.Passage<footer><a href="@e.Url" target="_blank" rel="noopener noreferrer">@e.Publisher</a> · @e.Locator · @When(e.Retrieved)</footer></blockquote> }
+                @if (detail.ConflictingValues.Any()) { <p>Other values in this group · @string.Join(", ", detail.ConflictingValues)</p> }
+            }
+            @if (selectedSource != null) { <p><a href="@selectedSource.Url" target="_blank" rel="noopener noreferrer">@selectedSource.Url</a></p>
+                <label class="check"><input type="checkbox" @bind="publisherScope" />Apply to the whole publisher host (@(new Uri(selectedSource.Url).Host))</label> }
+            @if (selectedSource != null || detail?.Claim.State == Decision.Pending)
+            { <label>Documented basis or review note<input maxlength="2000" @bind="note" @bind:event="oninput" /></label>
+                <div class="control-actions"><button class="button primary" disabled="@(!CanReview)" @onclick="() => Decide(true)">Approve</button>
+                <button class="button secondary" disabled="@(!CanReview)" @onclick="() => Decide(false)">Reject</button></div>
+                @if (Active) { <p>Stop the worker to record a review decision.</p> }
+            }
+            </section>
+        }
+    }
+}
+</div>
+

@@ -1,4 +1,5 @@
-﻿@inherits LayoutComponentBase
+@inherits LayoutComponentBase
+@inject KeiBuild.ResearchAdmin.LocalOperator Operator
 @inject IWebHostEnvironment HostEnvironment
 
 <a class="skip-link" href="#main">Skip to content</a>
@@ -8,6 +9,10 @@
         <nav class="primary-nav" aria-label="Main navigation">
             <NavLink href="/" Match="NavLinkMatch.All">Chassis</NavLink>
             <NavLink href="/parts">Parts &amp; mods</NavLink>
+            @if (Operator.Enabled)
+            {
+                <NavLink href="/research" data-enhance-nav="false">Research</NavLink>
+            }
             @if (HostEnvironment.IsDevelopment())
             {
                 <NavLink href="/review">Review inbox</NavLink>

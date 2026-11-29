@@ -1,0 +1,24 @@
+@page "/research/access"
+@using KeiBuild.ResearchAdmin
+@inject LocalOperator Operator
+<PageTitle>Local research access · KeiBuild</PageTitle>
+<div class="page-intro">
+    <h1>Connect this browser</h1>
+    <p>Double-click <code>Start-KeiBuild.cmd</code> to open the dashboard as the local operator.</p>
+</div>
+<section class="research-panel access-panel">
+    <h2>Pair from Visual Studio</h2>
+    <p>Open <code>@Operator.PairFile</code> under your Windows account and enter the one-time code. This browser remembers your access for 14 days.</p>
+    @if (Retry != null) { <p role="alert">The code has expired or did not match. Use the current code in the file.</p> }
+    <form method="post" action="/research/pair" id="research-pair">
+        <AntiforgeryToken />
+        <label>Local pairing code<input type="password" name="code" autocomplete="off" maxlength="48" required /></label>
+        <button class="button primary">Connect browser</button>
+    </form>
+</section>
+<script src="research-pair.js"></script>
+@code {
+    [SupplyParameterFromQuery] public string? Retry { get; set; }
+    protected override void OnInitialized() => Operator.Issue();
+}
+

@@ -2,11 +2,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Position=0,Mandatory)]
-    [ValidateSet('start','status','stop','resume','logs','pilot','demo','sources','claims','review','approve','coverage','configure','migrate')]
+    [ValidateSet('start','status','stop','resume','logs','pilot','demo','sources','claims','review','approve','coverage','configure','migrate','prepare')]
     [string]$Action,
     [Parameter(Position=1)][ValidateSet('HA4')][string]$Target = 'HA4',
+    [ValidateRange(1,10080)][int]$MaxMinutes,
     [ValidateRange(0.016666,168)][double]$Hours = 8,
     [ValidateSet('codex','brave','crossref')][string]$SearchProvider = 'codex',
+    [ValidateSet('codex','openai')][string]$ExtractionProvider = 'codex',
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')][string]$CampaignName = 'ha4-live',
     [ValidateRange(0,10000)][int]$SearchLimit = 16,
     [ValidateRange(0,10000)][int]$PageLimit = 12,
     [ValidateRange(0,10000)][int]$AiLimit = 6,
@@ -21,7 +24,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $state = Join-Path $root '.local\research\launcher'
 $record = Join-Path $state 'ha4-worker.json'
 $settings = Join-Path $state 'ha4-settings.json'
-$campaign = 'ha4-live'
+$campaign = $CampaignName
+if ($campaign -ne 'ha4-live') { $settings = Join-Path $state ($campaign + '-settings.json') }
 $binary = Join-Path $root 'KeiBuild.Research\bin\Release\net10.0\KeiBuild.Research.exe'
 
 function Require-Command($name, $help) {
@@ -45,10 +49,34 @@ function Save-LocalSecret($name, [Security.SecureString]$value) {
     $encrypted = ConvertFrom-SecureString $value
     [IO.File]::WriteAllText((Join-Path $state "$name.dpapi"), $encrypted)
 }
+function Test-DockerEngine($docker) {
+    $info = [Diagnostics.ProcessStartInfo]::new($docker, 'version --format "{{.Server.Version}}"')
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $probe = [Diagnostics.Process]::Start($info)
+    try {
+        $output = $probe.StandardOutput.ReadToEndAsync()
+        $errors = $probe.StandardError.ReadToEndAsync()
+        if (!$probe.WaitForExit(3000)) { $probe.Kill(); return $false }
+        return $probe.ExitCode -eq 0
+    } finally { $probe.Dispose() }
+}
 function Connect-Database {
     if (!$env:KEIBUILD_RESEARCH_DB) { $env:KEIBUILD_RESEARCH_DB = Get-LocalSecret 'Database' }
     if ($env:KEIBUILD_RESEARCH_DB) { return }
     $docker = Require-Command docker.exe 'Install Docker Desktop or configure an external Database connection.'
+    if ($Action -in 'prepare','start','resume','pilot' -and !(Test-DockerEngine $docker)) {
+        $desktop = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
+        if (!(Test-Path -LiteralPath $desktop)) { throw 'Start Docker Desktop and wait for the engine to become ready.' }
+        Start-Process -FilePath $desktop -WindowStyle Hidden
+        $until = [DateTime]::UtcNow.AddSeconds(60)
+        while (!(Test-DockerEngine $docker)) {
+            if ([DateTime]::UtcNow -gt $until) { throw 'Docker Desktop did not become ready. Complete its first-time setup and retry.' }
+            Start-Sleep -Seconds 2
+        }
+    }
     $container = @(& $docker ps --all --filter 'label=com.docker.compose.project=keibuild' --filter 'label=com.docker.compose.service=research-db' --format '{{.ID}}')
     if ($LASTEXITCODE -ne 0) { throw 'Start Docker Desktop and wait for the engine to become ready.' }
     if ($container.Count -gt 1) { throw 'Multiple Compose database containers matched. Configure the intended Database connection.' }
@@ -117,14 +145,14 @@ function Get-Worker($metadata) {
     $process = Get-Process -Id $metadata.pid -ErrorAction SilentlyContinue
     if ($process -and $process.Path -eq $binary -and $process.StartTime.ToUniversalTime().Ticks.ToString() -eq $metadata.startedTicks) { return $process }
 }
-$envNames = 'KEIBUILD_POSTGRES_PASSWORD','KEIBUILD_RESEARCH_DB','KEIBUILD_CODEX_EXE','BRAVE_SEARCH_API_KEY'
+$envNames = 'KEIBUILD_POSTGRES_PASSWORD','KEIBUILD_RESEARCH_DB','KEIBUILD_CODEX_EXE','BRAVE_SEARCH_API_KEY','KEIBUILD_RESEARCH_LOG_STAMP'
 $saved = @{}
 foreach ($name in $envNames) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $lock = $null
 Push-Location $root
 try {
     [IO.Directory]::CreateDirectory($state) | Out-Null
-    if ($Action -in 'start','resume','pilot','demo','configure','approve','migrate') {
+    if ($Action -in 'start','resume','pilot','demo','configure','approve','migrate','prepare') {
         try { $lock = [IO.File]::Open((Join-Path $state 'launch.lock'),'OpenOrCreate','ReadWrite','None') }
         catch [IO.IOException] { throw 'Another launcher is starting or updating this campaign. Check status.' }
     }
@@ -142,18 +170,38 @@ try {
         Get-Content -LiteralPath $metadata.progress -Tail 60 -Wait:$Follow
         return
     }
+    if ($worker -and $metadata.campaign -and $metadata.campaign -ne $campaign -and $Action -in 'start','resume','pilot') {
+        throw 'Another campaign is running. Stop its worker before switching campaigns.'
+    }
     if ($worker -and $Action -in 'start','resume','pilot') { Write-Host "Research is already running with PID $($worker.Id)."; return }
     if ($Action -eq 'status') {
         if ($worker) { Write-Host "Launcher worker running, PID $($worker.Id)." } else { Write-Host 'No launcher-managed worker is running.' }
     }
+    Write-Host 'KeiBuild stage: PostgreSQL'
     Connect-Database
     $launch = $Action -in 'start','pilot','resume'
-    if (!$worker -and ($launch -or $Action -in 'migrate','demo','approve' -or !(Test-Path -LiteralPath $binary))) {
+    if (!$worker -and ($launch -or $Action -in 'migrate','demo','approve','prepare' -or !(Test-Path -LiteralPath $binary))) {
         $dotnet = Require-Command dotnet.exe 'Install the .NET 10 SDK.'
+        Write-Host 'KeiBuild stage: Build'
         & $dotnet build (Join-Path $root 'KeiBuild.Research') -c Release --nologo -v quiet
         if ($LASTEXITCODE -ne 0) { throw 'Research build failed. Install the .NET 10 SDK and restore the project.' }
     }
-    if ($launch -or $Action -in 'migrate','demo','approve') { Invoke-Research migrate }
+    if ($launch -or $Action -in 'migrate','demo','approve' -or ($Action -eq 'prepare' -and !$worker)) {
+        Write-Host 'KeiBuild stage: Migration'
+        Invoke-Research migrate
+    }
+    if ($Action -eq 'prepare') {
+        # A private one-use named pipe conveys the resolved connection only to this user's web host.
+        if ($env:KEIBUILD_DASHBOARD_PIPE -match '^keibuild-[a-f0-9]{32}$') {
+            $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $env:KEIBUILD_DASHBOARD_PIPE, [IO.Pipes.PipeDirection]::Out)
+            try {
+                $pipe.Connect(5000)
+                $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false))
+                try { $writer.WriteLine($env:KEIBUILD_RESEARCH_DB) } finally { $writer.Dispose() }
+            } finally { $pipe.Dispose() }
+        }
+        return
+    }
     switch ($Action) {
         'migrate' { return }
         'demo' { Invoke-Research demo ha4-demo; return }
@@ -169,8 +217,12 @@ try {
         'coverage' { Invoke-Research coverage $campaign; return }
         'stop' { Invoke-Research stop $campaign; return }
     }
-    Test-Codex
+    Write-Host 'KeiBuild stage: Providers'
+    if ($SearchProvider -eq 'codex' -or $ExtractionProvider -eq 'codex') { Test-Codex }
+    if ($ExtractionProvider -eq 'openai' -and !$env:OPENAI_API_KEY) { throw 'Configure OPENAI_API_KEY for the optional extraction provider.' }
     if ($SearchProvider -eq 'brave' -and !$env:BRAVE_SEARCH_API_KEY) { $env:BRAVE_SEARCH_API_KEY = Get-LocalSecret 'Brave' }
+    if ($SearchProvider -eq 'brave' -and !$env:BRAVE_SEARCH_API_KEY) { throw 'Configure the optional Brave subscription key first.' }
+    Write-Host 'KeiBuild stage: Campaign'
     Invoke-Research start $campaign | Out-Null
     $limits = [ordered]@{ Hours=$Hours; SearchLimit=$SearchLimit; PageLimit=$PageLimit; AiLimit=$AiLimit }
     if ($Action -eq 'pilot') {
@@ -188,13 +240,19 @@ try {
         [IO.File]::WriteAllText($settings, ($limits | ConvertTo-Json))
     }
     $minutes = [int][Math]::Ceiling(60 * $limits.Hours)
+    if ($PSBoundParameters.ContainsKey('MaxMinutes')) { $minutes = if ($Action -eq 'pilot') { [Math]::Min(15,$MaxMinutes) } else { $MaxMinutes } }
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
     $progress = Join-Path $state "$stamp.progress.log"
     $summary = Join-Path $state "$stamp.status.json"
-    $budget = if ($SearchProvider -eq 'brave') { '0.20' } else { '0' }
-    $workerArgs = @('resume',$campaign,'--search-provider',$SearchProvider,'--provider','codex','--continuous','--max-minutes',$minutes,'--search-limit',$limits.SearchLimit,'--page-limit',$limits.PageLimit,'--ai-limit',$limits.AiLimit,'--budget-usd',$budget)
-    $process = Start-Process -FilePath $binary -ArgumentList $workerArgs -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput $summary -RedirectStandardError $progress
-    $info = @{ pid=$process.Id; startedTicks=$process.StartTime.ToUniversalTime().Ticks.ToString(); progress=$progress; summary=$summary }
+    $budget = if ($ExtractionProvider -eq 'openai') { '0.25' } elseif ($SearchProvider -eq 'brave') { '0.20' } else { '0' }
+    $workerArgs = @('resume',$campaign,'--search-provider',$SearchProvider,'--provider',$ExtractionProvider,'--continuous','--max-minutes',$minutes,'--search-limit',$limits.SearchLimit,'--page-limit',$limits.PageLimit,'--ai-limit',$limits.AiLimit,'--budget-usd',$budget)
+    Write-Host 'KeiBuild stage: Worker'
+    # The worker owns its log files. PowerShell pipe-based redirects can keep the web launcher
+    # waiting for the whole session and lose output if the launching process exits.
+    $env:KEIBUILD_RESEARCH_LOG_STAMP = $stamp
+    $process = Start-Process -FilePath $binary -ArgumentList $workerArgs -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    [Environment]::SetEnvironmentVariable('KEIBUILD_RESEARCH_LOG_STAMP',$saved['KEIBUILD_RESEARCH_LOG_STAMP'])
+    $info = @{ campaign=$campaign; pid=$process.Id; startedTicks=$process.StartTime.ToUniversalTime().Ticks.ToString(); progress=$progress; summary=$summary }
     $temp = "$record.tmp"
     [IO.File]::WriteAllText($temp, ($info | ConvertTo-Json))
     if (Test-Path -LiteralPath $record) { [IO.File]::Replace($temp,$record,"$record.previous") } else { [IO.File]::Move($temp,$record) }
@@ -206,7 +264,7 @@ try {
             if ($process.ExitCode -ne 0) { throw 'The worker exited during startup. See the progress log.' }
             return
         }
-        if (Select-String -LiteralPath $progress -Pattern '^Campaign .+, extraction' -Quiet) { return }
+        if ((Test-Path -LiteralPath $progress) -and (Select-String -LiteralPath $progress -Pattern '^Campaign .+, extraction' -Quiet)) { return }
         Start-Sleep -Milliseconds 100
     }
     Write-Host 'The process is initializing. Use status and logs to check progress.'

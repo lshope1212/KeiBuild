@@ -1,3 +1,4 @@
+using KeiBuild.Ingestion;
 using KeiBuild.Research.Data;
 using KeiBuild.Research.Discovery;
 using KeiBuild.Research.Extraction;
@@ -8,6 +9,46 @@ namespace KeiBuild.Research.Execution;
 internal sealed class CampaignSession(ResearchDb db, CampaignRunner runner, IKnowledgeExtractor? extractor)
 {
     internal async Task<string?> RunAsync(ResearchCampaign campaign, CommandLine command, bool discover, bool work, CancellationToken ct)
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var session = new WorkerSession { CampaignId = campaign.Id, ProcessId = process.Id,
+            ProcessStartTicks = process.StartTime.ToUniversalTime().Ticks, Minutes = command.MaxMinutes,
+            Searches = command.Limits.Searches, Pages = command.Limits.Pages, Extractions = command.Limits.AiCalls,
+            Discovery = discover ? runner.SearchProvider ?? "disabled" : "disabled", Extraction = extractor?.Name ?? "disabled" };
+        // The outer database writer lease proves that an earlier unfinished session has lost its worker.
+        await db.Sessions.Where(s => s.EndedAt == null).ExecuteUpdateAsync(u => u.SetProperty(s => s.Outcome, "Interrupted")
+            .SetProperty(s => s.EndedAt, session.StartedAt), ct);
+        db.Sessions.Add(session);
+        await db.SaveChangesAsync(ct);
+        string outcome = "Interrupted";
+        string? detail = null;
+        try
+        {
+            (outcome, detail) = await ExecuteAsync(campaign, command, discover, work, ct);
+            return detail;
+        }
+        catch (IngestionException ex)
+        {
+            outcome = "Error";
+            detail = ex.Message;
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            outcome = "Error";
+            detail = "The session failed. Check database availability and the worker progress log.";
+            throw;
+        }
+        finally
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await db.Sessions.Where(s => s.Id == session.Id).ExecuteUpdateAsync(u => u.SetProperty(s => s.Outcome, outcome)
+                .SetProperty(s => s.Detail, detail).SetProperty(s => s.EndedAt, DateTimeOffset.UtcNow), cleanup.Token);
+        }
+    }
+
+    private async Task<(string Outcome, string? Detail)> ExecuteAsync(ResearchCampaign campaign, CommandLine command,
+        bool discover, bool work, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(command.MaxMinutes));
@@ -51,18 +92,24 @@ internal sealed class CampaignSession(ResearchDb db, CampaignRunner runner, IKno
                     await GapDiscovery.ExpandAsync(db, campaign.Id, chassis, remaining.ExpansionLimit, token);
                 scanExistingClaims = false;
                 Console.Error.WriteLine($"Batch {run.Id}: searches {run.Searches}, pages {run.Pages}, extractions {run.AiCalls}, estimated USD {run.EstimatedUsd}. {run.StopReason}");
-                if (run.StopReason != null) return run.StopReason;
-                if (!continuous) break;
+                if (run.StopReason != null) return ("Paused", run.StopReason);
+                if (!continuous) return ("Completed batch", null);
                 remaining = remaining with { Searches = remaining.Searches - run.Searches, Pages = remaining.Pages - run.Pages,
                     AiCalls = remaining.AiCalls - run.AiCalls, BudgetUsd = remaining.BudgetUsd - run.EstimatedUsd, RefreshHours = null };
                 var next = await NextDueAsync(campaign, remaining, discover, work, token);
-                if (next is null) break;
+                if (next is null)
+                {
+                    if (await db.Campaigns.Where(c => c.Id == campaign.Id).Select(c => c.StopRequested).SingleAsync(token))
+                        return ("Stopped", null);
+                    var more = await NextDueAsync(campaign, command.Limits, discover, work, token);
+                    return (more.HasValue ? "Limit reached" : "No eligible work", null);
+                }
                 // A stop request also wakes a session waiting for a site or provider cooldown.
                 while (next.Value > DateTimeOffset.UtcNow)
                 {
                     var delay = next.Value - DateTimeOffset.UtcNow;
                     if (delay > TimeSpan.Zero) await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(2000, delay.TotalMilliseconds)), token);
-                    if (await db.Campaigns.Where(c => c.Id == campaign.Id).Select(c => c.StopRequested).SingleAsync(token)) return null;
+                    if (await db.Campaigns.Where(c => c.Id == campaign.Id).Select(c => c.StopRequested).SingleAsync(token)) return ("Stopped", null);
                 }
             }
         }
@@ -73,8 +120,9 @@ internal sealed class CampaignSession(ResearchDb db, CampaignRunner runner, IKno
             db.ChangeTracker.Clear();
             await new CampaignStore(db).RecoverAsync(campaign.Id, remaining.Retries, cleanup.Token);
             ct.ThrowIfCancellationRequested();
+            return ("Time limit reached", null);
         }
-        return null;
+        return ("Stopped", null);
     }
 
     private async Task<DateTimeOffset?> NextDueAsync(ResearchCampaign campaign, RunLimits limits, bool discover, bool work, CancellationToken ct)

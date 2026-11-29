@@ -2,6 +2,23 @@
 
 **KeiBuild.Research** is a .NET 10 console-hosted application. It has its own PostgreSQL connection and provider credentials. Run it independently of the Blazor project.
 
+## Open the research dashboard
+
+Double-click **Start-KeiBuild.cmd** in the repository root. The launcher checks for the .NET 10 SDK, checks Docker Desktop, starts a loopback web host and opens the default browser at the dashboard. First-time restore needs network access. The authorized dashboard prepares the existing Compose PostgreSQL service and applies additive migrations. Starting the website consumes no Codex research turns.
+
+In Visual Studio, select **KeiBuild** as the startup project and press **F5** with the HTTP or HTTPS project profile. Open **Research** in the navigation. A new browser can pair with the one-time code in the indicated file under your Windows user’s LocalAppData. Double-click startup pairs the default browser automatically. The protected, HTTP-only operator cookie lasts 14 days. The dashboard requires Windows, Development mode, an explicit Research__LocalAdmin setting, a direct loopback request and an authenticated operator. The public catalog runs independently of this setup. Keep the local admin host off public reverse proxies.
+
+Select **Honda Acty Truck · HA4 · ha4-live**, open **Session settings**, then choose **Start Research**. The default eight-hour ceiling also limits the session to 16 searches, 12 page attempts and six extractions. Codex uses your local ChatGPT login for both stages. The optional Brave discovery and OpenAI extraction providers use their own credentials and API spending caps. **Pause / Stop** requests an orderly stop. **Resume Research** starts a new bounded session using the settings shown and continues the durable queue. Closing the browser or the web host leaves the standalone worker running. After a web-host restart, reload or reopen the dashboard to establish a new browser connection.
+
+The overview refreshes about every four seconds. Its four totals and token counts cover the selected campaign. The session panel shows the worker’s actual start time and configured bounds. **Coverage** shows searched topics, relevant sources classified by discovery category or originating query, and claims with evidence. Counts can overlap across systems. The library supports filtering and paging. Open **Knowledge → Inspect evidence** to read exact passages, source URLs, retrieval dates, conflicts and the stored decision. Open **Source review → Review access** to inspect a publisher’s terms and record an approval or rejection with a documented basis. The default decision covers the selected URL. Check the publisher option only when the terms cover that entire HTTPS host. Access holds and format restrictions still apply. Stop the worker before writing reviews to release the single-writer lease. Claim approval uses the existing catalog review workflow; exporting reviewed fitments is a separate action.
+
+**Recovering setup or a session**
+
+- If setup reports Docker or PostgreSQL unavailable, start Docker Desktop, wait for readiness, then click **Retry setup**. An external KEIBUILD_RESEARCH_DB or the existing Windows-user credential configuration also works. An existing volume without its container needs its original password. Configure it once with the launcher described below.
+- For native CLI or login errors, install the official CLI, run `codex.cmd login` with ChatGPT and retry. The launcher tests the Windows read-only sandbox. For a provider pause, the session shows the worker’s diagnostic. Resolve access or quota, then resume.
+- **Interrupted** means the recorded local process identity no longer matches. Resume recovers unfinished reservations. **No eligible work** means there was nothing the selected stages could process. Check blocked sources and unresolved questions. **Limit reached** and **Time limit reached** end the session under its configured bounds.
+- To add a chassis, create its live campaign with the existing CLI `start <name> --target-file <target.json>`. The dashboard lists registered live campaigns and reads model, chassis and engine from PostgreSQL. The default HA4 entry is available before its first run.
+
 ## Start and monitor HA4 on Windows
 
 Run these commands from the repository root with Docker Desktop running and Codex signed in with ChatGPT. The launcher uses the existing `ha4-live` campaign. It starts the Compose database if needed, applies pending migrations, finds the native executable behind `codex.cmd`, and tests the same restricted Windows profile and child environment that extraction uses.

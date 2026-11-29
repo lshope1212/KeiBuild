@@ -10,6 +10,7 @@ public sealed class ResearchDb(DbContextOptions<ResearchDb> options) : DbContext
     public DbSet<ResearchCampaign> Campaigns => Set<ResearchCampaign>();
     public DbSet<ResearchTopic> Topics => Set<ResearchTopic>();
     public DbSet<SearchQuery> Queries => Set<SearchQuery>();
+    public DbSet<WorkerSession> Sessions => Set<WorkerSession>();
     public DbSet<ResearchRun> Runs => Set<ResearchRun>();
     public DbSet<SearchAttempt> SearchAttempts => Set<SearchAttempt>();
     public DbSet<DiscoveredResource> Resources => Set<DiscoveredResource>();
@@ -47,6 +48,8 @@ public sealed class ResearchDb(DbContextOptions<ResearchDb> options) : DbContext
         Link<SearchQuery, ResearchCampaign>(model, nameof(SearchQuery.CampaignId));
         Link<SearchQuery, KnowledgeClaim>(model, nameof(SearchQuery.OriginClaimId));
         Link<SearchQuery, ResearchTopic>(model, nameof(SearchQuery.TopicId));
+        Link<WorkerSession, ResearchCampaign>(model, nameof(WorkerSession.CampaignId));
+        model.Entity<WorkerSession>().HasIndex(s => new { s.CampaignId, s.StartedAt });
         Link<ResearchRun, ResearchCampaign>(model, nameof(ResearchRun.CampaignId));
         model.Entity<ResearchRun>().Property(item => item.EstimatedUsd).HasPrecision(12, 6);
         model.Entity<SearchAttempt>().Property(item => item.CitationsJson).HasColumnType("jsonb");

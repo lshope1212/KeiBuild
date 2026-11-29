@@ -830,6 +830,65 @@ namespace KeiBuild.Research.Data.Migrations
                     b.ToTable("VehicleVariants", "catalog");
                 });
 
+            modelBuilder.Entity("KeiBuild.Research.Data.WorkerSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CampaignId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Detail")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Discovery")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Extraction")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Extractions")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Machine")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Minutes")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Pages")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ProcessId")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("ProcessStartTicks")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Searches")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CampaignId", "StartedAt");
+
+                    b.ToTable("Sessions", "research");
+                });
+
             modelBuilder.Entity("KeiBuild.Research.Data.ApprovedKnowledge", b =>
                 {
                     b.HasOne("KeiBuild.Research.Data.KnowledgeClaim", null)
@@ -1061,6 +1120,15 @@ namespace KeiBuild.Research.Data.Migrations
                     b.HasOne("KeiBuild.Research.Data.VehicleModel", null)
                         .WithMany()
                         .HasForeignKey("VehicleModelId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("KeiBuild.Research.Data.WorkerSession", b =>
+                {
+                    b.HasOne("KeiBuild.Research.Data.ResearchCampaign", null)
+                        .WithMany()
+                        .HasForeignKey("CampaignId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
